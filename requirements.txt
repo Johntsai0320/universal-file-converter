@@ -1,0 +1,15 @@
+Pillow>=10.0.0
+pillow-heif>=0.16.0
+pymupdf>=1.24.0
+pdf2docx>=0.5.8
+pandas>=2.0.0
+openpyxl>=3.1.0
+python-docx>=1.1.0
+rapidocr>=1.4.0
+onnxruntime>=1.16.0
+opencc-python-reimplemented>=0.1.7
+opencv-python-headless>=4.8.0; sys_platform != "win32"
+opencv-python>=4.8.0; sys_platform == "win32"
+numpy>=1.24.0
+pywin32>=306; sys_platform == "win32"
+pytest>=8.0.0

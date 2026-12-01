@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.spec
+*.exe
+.pytest_cache/
+.venv/
+venv/
+converted_output/
+test_output/
+.DS_Store
+Thumbs.db
