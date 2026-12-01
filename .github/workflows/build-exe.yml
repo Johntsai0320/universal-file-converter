@@ -1,0 +1,87 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "converter_core/**"
+      - "universal_converter_gui.py"
+      - "universal_converter_gui_1.py"
+      - "requirements.txt"
+      - ".github/workflows/build-exe.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python -m pip install -r requirements.txt
+
+      - name: Run pytest suite on Windows
+        run: |
+          python -m pytest -v tests/test_converters.py
+
+      - name: Pre-warm RapidOCR models for offline EXE
+        run: |
+          python -c "from rapidocr import RapidOCR; RapidOCR()"
+
+      - name: Build Office OCR EXE
+        run: |
+          python -m PyInstaller -F -w -n "Office_File_Converter_OCR" `
+            --paths . `
+            --hidden-import converter_core `
+            --hidden-import cv2 `
+            --collect-all pillow_heif `
+            --collect-all pdf2docx `
+            --collect-all rapidocr `
+            --collect-all onnxruntime `
+            --collect-all opencc `
+            --collect-data pymupdf `
+            --collect-submodules pymupdf `
+            --copy-metadata pymupdf `
+            universal_converter_gui_1.py
+
+      - name: Build Home EPUB + OCR EXE
+        run: |
+          python -m PyInstaller -F -w -n "Universal_Converter_EPUB_OCR" `
+            --paths . `
+            --hidden-import converter_core `
+            --hidden-import cv2 `
+            --collect-all pillow_heif `
+            --collect-all pdf2docx `
+            --collect-all rapidocr `
+            --collect-all onnxruntime `
+            --collect-all opencc `
+            --collect-data pymupdf `
+            --collect-submodules pymupdf `
+            --copy-metadata pymupdf `
+            universal_converter_gui.py
+
+      - name: Prepare Chinese-named release copies
+        shell: pwsh
+        run: |
+          Copy-Item "dist/Office_File_Converter_OCR.exe" "dist/公務檔案轉檔系統_OCR版.exe"
+          Copy-Item "dist/Universal_Converter_EPUB_OCR.exe" "dist/全方位轉檔中心_家用EPUB版.exe"
+          Get-ChildItem dist/*.exe
+
+      - name: Upload Windows EXE Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: universal-file-converter-windows-exe
+          path: |
+            dist/公務檔案轉檔系統_OCR版.exe
+            dist/全方位轉檔中心_家用EPUB版.exe
+            dist/Office_File_Converter_OCR.exe
+            dist/Universal_Converter_EPUB_OCR.exe
+          retention-days: 30

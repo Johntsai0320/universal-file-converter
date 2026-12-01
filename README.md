@@ -66,6 +66,17 @@ pytest -v tests/test_converters.py
 
 ## Windows 打包為獨立 `.exe` (PyInstaller)
 
+### 方式一：透過 GitHub Actions 自動雲端打包（推薦）
+
+本專案已內建 [`.github/workflows/build-exe.yml`](.github/workflows/build-exe.yml)。每次推送更新至 `main` 分支（或於 GitHub 頁面手動觸發 **Build Windows EXE** workflow），會自動在 `windows-latest` 環境執行測試並編譯兩版 `.exe`，完成後可於該次 Action 執行的 **Artifacts** 下載：
+
+- `公務檔案轉檔系統_OCR版.exe`（11 合 1 公務 OCR 表格還原版）
+- `全方位轉檔中心_家用EPUB版.exe`（15 合 1 家用 EPUB + OCR 旗艦版）
+
+### 方式二：在本機 Windows 一鍵打包
+
+雙擊執行 [`build_exe.bat`](build_exe.bat)，或手動執行以下指令：
+
 ### 公務商用 OCR 表格還原版
 
 ```bat
