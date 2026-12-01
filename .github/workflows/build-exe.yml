@@ -10,6 +10,14 @@ on:
       - "requirements.txt"
       - ".github/workflows/build-exe.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v1.0.0) to publish a GitHub Release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build-windows-exe:
@@ -68,20 +76,40 @@ jobs:
             --copy-metadata pymupdf `
             universal_converter_gui.py
 
-      - name: Prepare Chinese-named release copies
-        shell: pwsh
-        run: |
-          Copy-Item "dist/Office_File_Converter_OCR.exe" "dist/公務檔案轉檔系統_OCR版.exe"
-          Copy-Item "dist/Universal_Converter_EPUB_OCR.exe" "dist/全方位轉檔中心_家用EPUB版.exe"
-          Get-ChildItem dist/*.exe
-
       - name: Upload Windows EXE Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: universal-file-converter-windows-exe
           path: |
-            dist/公務檔案轉檔系統_OCR版.exe
-            dist/全方位轉檔中心_家用EPUB版.exe
             dist/Office_File_Converter_OCR.exe
             dist/Universal_Converter_EPUB_OCR.exe
           retention-days: 30
+
+      - name: Publish GitHub Release with individual EXE files
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.release_tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $notes = @"
+          ## Windows 獨立執行檔（免安裝 Python、內含繁中 OCR 離線模型）
+
+          - **Office_File_Converter_OCR.exe** — 公務商用 OCR 表格還原版（11 合 1）
+          - **Universal_Converter_EPUB_OCR.exe** — 家用 EPUB + OCR 旗艦版（15 合 1）
+          "@
+          gh release view $env:TAG_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG_NAME `
+              "dist/Office_File_Converter_OCR.exe#公務檔案轉檔系統_OCR版 (11合1).exe" `
+              "dist/Universal_Converter_EPUB_OCR.exe#全方位轉檔中心_家用EPUB版 (15合1).exe" `
+              --clobber
+          } else {
+            gh release create $env:TAG_NAME `
+              "dist/Office_File_Converter_OCR.exe#公務檔案轉檔系統_OCR版 (11合1).exe" `
+              "dist/Universal_Converter_EPUB_OCR.exe#全方位轉檔中心_家用EPUB版 (15合1).exe" `
+              --title "Universal File Converter $env:TAG_NAME" `
+              --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
