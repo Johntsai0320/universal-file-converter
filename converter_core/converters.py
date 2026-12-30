@@ -422,6 +422,10 @@ def conv_pdf_to_txt(
     return target.name
 
 
+OFFICE_CONVERT_TIMEOUT_SECONDS = 120
+_MSO_AUTOMATION_SECURITY_FORCE_DISABLE = 3
+
+
 def conv_office_to_pdf(f: Path, out_dir: Path) -> str:
     ext = f.suffix.lower()
     target = out_dir / f"{f.stem}.pdf"
@@ -437,23 +441,52 @@ def conv_office_to_pdf(f: Path, out_dir: Path) -> str:
             try:
                 if ext in (".doc", ".docx"):
                     app = win32com.client.DispatchEx("Word.Application")
-                    doc = app.Documents.Open(src, ReadOnly=True)
-                    doc.SaveAs(dst, FileFormat=17)
-                    doc.Close()
-                    app.Quit()
+                    doc = None
+                    try:
+                        app.Visible = False
+                        app.DisplayAlerts = 0
+                        app.AutomationSecurity = _MSO_AUTOMATION_SECURITY_FORCE_DISABLE
+                        doc = app.Documents.Open(
+                            src,
+                            ConfirmConversions=False,
+                            ReadOnly=True,
+                            AddToRecentFiles=False,
+                        )
+                        doc.SaveAs(dst, FileFormat=17)
+                    finally:
+                        if doc is not None:
+                            doc.Close(SaveChanges=False)
+                        app.Quit()
                 elif ext in (".xls", ".xlsx"):
                     app = win32com.client.DispatchEx("Excel.Application")
-                    app.Visible = False
-                    wb = app.Workbooks.Open(src, ReadOnly=True)
-                    wb.ExportAsFixedFormat(0, dst)
-                    wb.Close(False)
-                    app.Quit()
+                    wb = None
+                    try:
+                        app.Visible = False
+                        app.DisplayAlerts = False
+                        app.AskToUpdateLinks = False
+                        app.AutomationSecurity = _MSO_AUTOMATION_SECURITY_FORCE_DISABLE
+                        wb = app.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True)
+                        wb.ExportAsFixedFormat(0, dst)
+                    finally:
+                        if wb is not None:
+                            wb.Close(False)
+                        app.Quit()
                 elif ext in (".ppt", ".pptx"):
                     app = win32com.client.DispatchEx("PowerPoint.Application")
-                    pres = app.Presentations.Open(src, WithWindow=False)
-                    pres.SaveAs(dst, 32)
-                    pres.Close()
-                    app.Quit()
+                    pres = None
+                    try:
+                        app.AutomationSecurity = _MSO_AUTOMATION_SECURITY_FORCE_DISABLE
+                        pres = app.Presentations.Open(
+                            src,
+                            ReadOnly=True,
+                            Untitled=False,
+                            WithWindow=False,
+                        )
+                        pres.SaveAs(dst, 32)
+                    finally:
+                        if pres is not None:
+                            pres.Close()
+                        app.Quit()
                 return target.name
             finally:
                 pythoncom.CoUninitialize()
@@ -462,12 +495,28 @@ def conv_office_to_pdf(f: Path, out_dir: Path) -> str:
 
     soffice = shutil.which("libreoffice") or shutil.which("soffice")
     if soffice:
-        subprocess.run(
-            [soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out_dir.resolve()), src],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        try:
+            subprocess.run(
+                [
+                    soffice,
+                    "--headless",
+                    "--norestore",
+                    "--nofirststartwizard",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(out_dir.resolve()),
+                    src,
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=OFFICE_CONVERT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"LibreOffice 轉檔逾時（超過 {OFFICE_CONVERT_TIMEOUT_SECONDS} 秒）：{f.name}"
+            ) from exc
         if target.exists():
             return target.name
 
