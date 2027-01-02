@@ -53,7 +53,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install minimal test dependencies
-        run: uv pip install --system pytest
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv pytest
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run security regression tests
         run: pytest -v tests/test_office_security.py
@@ -86,7 +89,11 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies and PyInstaller
-        run: uv pip install --system -r requirements-dev.txt
+        shell: pwsh
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv -r requirements-dev.txt
+          Add-Content -Path $env:GITHUB_PATH -Value "$PWD\.venv\Scripts"
 
       - name: Cache RapidOCR models
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
