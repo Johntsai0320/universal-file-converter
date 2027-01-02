@@ -7,7 +7,17 @@ on:
       - "converter_core/**"
       - "universal_converter_gui.py"
       - "universal_converter_gui_1.py"
-      - "requirements.txt"
+      - "requirements*.txt"
+      - "tests/**"
+      - ".github/workflows/build-exe.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "converter_core/**"
+      - "universal_converter_gui.py"
+      - "universal_converter_gui_1.py"
+      - "requirements*.txt"
+      - "tests/**"
       - ".github/workflows/build-exe.yml"
   workflow_dispatch:
     inputs:
@@ -15,39 +25,99 @@ on:
         description: "Optional release tag (e.g. v1.0.0) to publish a GitHub Release"
         required: false
         default: ""
+      build_single_file:
+        description: "Also build slimmed single-file (-F) EXEs alongside portable (-D) zips"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-windows-exe:
-    runs-on: windows-latest
+  test-linux:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          enable-cache: true
+          cache-dependency-glob: "requirements*.txt"
+          python-version: "3.12"
+
+      - name: Install minimal test dependencies
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv pytest
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run security regression tests
+        run: pytest -v tests/test_office_security.py
+
+  build-windows-exe:
+    needs: test-linux
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: office
+            name: Office_File_Converter_OCR
+            entry: universal_converter_gui_1.py
+            label: "公務檔案轉檔系統_OCR版 (11合1)"
+          - key: home
+            name: Universal_Converter_EPUB_OCR
+            entry: universal_converter_gui.py
+            label: "全方位轉檔中心_家用EPUB版 (15合1)"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "requirements*.txt"
           python-version: "3.12"
 
       - name: Install dependencies and PyInstaller
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip pyinstaller
-          python -m pip install -r requirements.txt
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv -r requirements-dev.txt
+          Add-Content -Path $env:GITHUB_PATH -Value "$PWD\.venv\Scripts"
+
+      - name: Cache RapidOCR models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.LOCALAPPDATA }}\rapidocr
+            ${{ env.USERPROFILE }}\.cache\rapidocr
+          key: rapidocr-models-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
 
       - name: Run pytest suite on Windows
-        run: |
-          python -m pytest -v tests/test_converters.py
+        run: python -m pytest -v tests/test_converters.py tests/test_office_security.py
 
-      - name: Pre-warm RapidOCR models for offline EXE
-        run: |
-          python -c "from rapidocr import RapidOCR; RapidOCR()"
+      - name: Pre-warm RapidOCR models for offline package
+        run: python -c "from rapidocr import RapidOCR; RapidOCR()"
 
-      - name: Build Office OCR EXE
+      - name: Build portable onedir (-D) package
+        shell: pwsh
         run: |
-          python -m PyInstaller -F -w -n "Office_File_Converter_OCR" `
+          python -m PyInstaller -D -w --noconfirm -n "${{ matrix.name }}" `
             --paths . `
+            --exclude-module pandas `
+            --exclude-module pytest `
+            --exclude-module matplotlib `
+            --exclude-module scipy `
             --hidden-import converter_core `
             --hidden-import cv2 `
             --collect-all pillow_heif `
@@ -58,12 +128,19 @@ jobs:
             --collect-data pymupdf `
             --collect-submodules pymupdf `
             --copy-metadata pymupdf `
-            universal_converter_gui_1.py
+            ${{ matrix.entry }}
+          Compress-Archive -Path "dist/${{ matrix.name }}/*" -DestinationPath "dist/${{ matrix.name }}_portable.zip" -Force
 
-      - name: Build Home EPUB + OCR EXE
+      - name: Build optional slim single-file (-F) EXE
+        if: inputs.build_single_file == true || inputs.release_tag != ''
+        shell: pwsh
         run: |
-          python -m PyInstaller -F -w -n "Universal_Converter_EPUB_OCR" `
+          python -m PyInstaller -F -w --noconfirm -n "${{ matrix.name }}" `
             --paths . `
+            --exclude-module pandas `
+            --exclude-module pytest `
+            --exclude-module matplotlib `
+            --exclude-module scipy `
             --hidden-import converter_core `
             --hidden-import cv2 `
             --collect-all pillow_heif `
@@ -74,18 +151,19 @@ jobs:
             --collect-data pymupdf `
             --collect-submodules pymupdf `
             --copy-metadata pymupdf `
-            universal_converter_gui.py
+            ${{ matrix.entry }}
 
-      - name: Upload Windows EXE Artifacts
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: universal-file-converter-windows-exe
+          name: universal-file-converter-${{ matrix.key }}
           path: |
-            dist/Office_File_Converter_OCR.exe
-            dist/Universal_Converter_EPUB_OCR.exe
+            dist/${{ matrix.name }}_portable.zip
+            dist/${{ matrix.name }}.exe
+          if-no-files-found: warn
           retention-days: 30
 
-      - name: Publish GitHub Release with individual EXE files
+      - name: Publish GitHub Release
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,23 +171,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
-          $notes = @"
-          ## Windows 獨立執行檔（免安裝 Python、內含繁中 OCR 離線模型）
-
-          - **Office_File_Converter_OCR.exe** — 公務商用 OCR 表格還原版（11 合 1）
-          - **Universal_Converter_EPUB_OCR.exe** — 家用 EPUB + OCR 旗艦版（15 合 1）
-          "@
+          $zipAsset = "dist/${{ matrix.name }}_portable.zip#${{ matrix.label }}_可攜版.zip"
+          $exeAsset = "dist/${{ matrix.name }}.exe#${{ matrix.label }}.exe"
           gh release view $env:TAG_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG_NAME `
-              "dist/Office_File_Converter_OCR.exe#公務檔案轉檔系統_OCR版 (11合1).exe" `
-              "dist/Universal_Converter_EPUB_OCR.exe#全方位轉檔中心_家用EPUB版 (15合1).exe" `
-              --clobber
+            gh release upload $env:TAG_NAME $zipAsset $exeAsset --clobber
           } else {
-            gh release create $env:TAG_NAME `
-              "dist/Office_File_Converter_OCR.exe#公務檔案轉檔系統_OCR版 (11合1).exe" `
-              "dist/Universal_Converter_EPUB_OCR.exe#全方位轉檔中心_家用EPUB版 (15合1).exe" `
+            gh release create $env:TAG_NAME $zipAsset $exeAsset `
               --title "Universal File Converter $env:TAG_NAME" `
-              --notes $notes
+              --notes "## Windows 可攜壓縮包（推薦，免解壓啟動極快）與瘦身單檔 EXE（移除 pandas、改用 headless OpenCV）"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

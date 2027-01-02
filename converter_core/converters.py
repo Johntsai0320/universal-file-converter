@@ -79,14 +79,18 @@ def _set_run_font(run, font_name: str = "標楷體", size_pt: float = 9.5) -> No
 
 
 def run_ocr_on_page(page, ocr_engine: OcrEngine, log_cb: LogCallback = None) -> str:
-    """Run 4-way orientation detection and return OCR text ordered top-to-bottom."""
+    """Run 4-way orientation detection and return OCR text ordered top-to-bottom (skip table detection)."""
     try:
-        _, _, tables, outside_items = analyze_page_with_ocr(page, ocr_engine, log_cb=log_cb)
-        combined = list(outside_items)
-        for tbl in tables:
-            for items in tbl["cell_items"].values():
-                combined.extend(items)
-        return "\n".join(group_ocr_lines(combined, y_tol=18))
+        _, boxes, txts = ocr_engine.auto_orient_and_ocr(page, log_cb=log_cb)
+        items = []
+        for b, t in zip(boxes, txts):
+            clean_t = t.strip()
+            if not clean_t:
+                continue
+            xs = [p[0] for p in b]
+            ys = [p[1] for p in b]
+            items.append(((min(ys) + max(ys)) / 2.0, min(xs), clean_t))
+        return "\n".join(group_ocr_lines(items, y_tol=18))
     except Exception as e:
         _emit(log_cb, f"[OCR 頁面辨識異常] {e}")
         return ""
@@ -297,99 +301,107 @@ def conv_pdf_to_excel(
     ocr_engine: Optional[OcrEngine] = None,
     log_cb: LogCallback = None,
 ) -> str:
-    import pandas as pd
+    import openpyxl
 
     doc = pymupdf.open(f)
     target = out_dir / f"{f.stem}.xlsx"
     table_count = 0
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+
+    def _add_sheet(title: str):
+        nonlocal default_ws
+        if default_ws is not None:
+            ws = default_ws
+            ws.title = title
+            default_ws = None
+            return ws
+        return wb.create_sheet(title=title)
 
     try:
-        with pd.ExcelWriter(target, engine="openpyxl") as writer:
+        for page_num in range(len(doc)):
+            page = doc[page_num]
+            tabs = page.find_tables()
+            if tabs and tabs.tables:
+                for idx, tab in enumerate(tabs.tables):
+                    extracted = tab.extract()
+                    if extracted:
+                        sheet_name = f"P{page_num + 1}_表格{idx + 1}"[:31]
+                        ws = _add_sheet(sheet_name)
+                        for row in extracted:
+                            ws.append(["" if c is None else c for c in row])
+                        table_count += 1
+
+        if table_count == 0:
+            engine = ocr_engine or OcrEngine()
+            rows = []
+            ocr_tables_written = 0
             for page_num in range(len(doc)):
                 page = doc[page_num]
-                tabs = page.find_tables()
-                if tabs and tabs.tables:
-                    for idx, tab in enumerate(tabs.tables):
-                        df = tab.to_pandas()
-                        if not df.empty:
-                            sheet_name = f"P{page_num + 1}_表格{idx + 1}"[:31]
-                            df.to_excel(writer, sheet_name=sheet_name, index=False)
-                            table_count += 1
+                blocks = page.get_text("blocks")
+                raw_text = page.get_text("text").strip()
 
-            if table_count == 0:
-                engine = ocr_engine or OcrEngine()
-                rows = []
-                ocr_tables_written = 0
-                for page_num in range(len(doc)):
-                    page = doc[page_num]
-                    blocks = page.get_text("blocks")
-                    raw_text = page.get_text("text").strip()
-
-                    if use_ocr and len(raw_text) < 20:
-                        _emit(log_cb, f"  -> 正在進行第 {page_num + 1} 頁表格 OCR 辨識...")
-                        _, _, ocr_tables, outside_items = analyze_page_with_ocr(
-                            page, engine, log_cb=log_cb
-                        )
-                        if ocr_tables:
-                            for t_idx, tbl in enumerate(ocr_tables, 1):
-                                grid = [["" for _ in range(tbl["n_cols"])] for _ in range(tbl["n_rows"])]
-                                for (r_min, c_min), items in tbl["cell_items"].items():
-                                    grid[r_min][c_min] = "\n".join(group_ocr_lines(items, y_tol=12))
-                                df_ocr_tbl = pd.DataFrame(grid)
-                                sheet_name = f"P{page_num + 1}_OCR表{t_idx}"[:31]
-                                df_ocr_tbl.to_excel(
-                                    writer,
-                                    sheet_name=sheet_name,
-                                    index=False,
-                                    header=False,
+                if use_ocr and len(raw_text) < 20:
+                    _emit(log_cb, f"  -> 正在進行第 {page_num + 1} 頁表格 OCR 辨識...")
+                    _, _, ocr_tables, outside_items = analyze_page_with_ocr(
+                        page, engine, log_cb=log_cb
+                    )
+                    if ocr_tables:
+                        for t_idx, tbl in enumerate(ocr_tables, 1):
+                            grid = [["" for _ in range(tbl["n_cols"])] for _ in range(tbl["n_rows"])]
+                            for (r_min, c_min), items in tbl["cell_items"].items():
+                                grid[r_min][c_min] = "\n".join(group_ocr_lines(items, y_tol=12))
+                            sheet_name = f"P{page_num + 1}_OCR表{t_idx}"[:31]
+                            ws = _add_sheet(sheet_name)
+                            for row in grid:
+                                ws.append(row)
+                            for r_min, c_min, r_max, c_max in tbl["merges"]:
+                                ws.merge_cells(
+                                    start_row=r_min + 1,
+                                    start_column=c_min + 1,
+                                    end_row=r_max + 1,
+                                    end_column=c_max + 1,
                                 )
-                                ws = writer.sheets[sheet_name]
-                                for r_min, c_min, r_max, c_max in tbl["merges"]:
-                                    ws.merge_cells(
-                                        start_row=r_min + 1,
-                                        start_column=c_min + 1,
-                                        end_row=r_max + 1,
-                                        end_column=c_max + 1,
-                                    )
-                                ocr_tables_written += 1
-                        else:
-                            for line in group_ocr_lines(outside_items, y_tol=18):
-                                cols_split = [c.strip() for c in line.split("  ") if c.strip()]
-                                rows.append([f"第{page_num + 1}頁(OCR)"] + cols_split)
+                            ocr_tables_written += 1
                     else:
-                        blocks = sorted(blocks, key=lambda b: (round(b[1] / 12) * 12, b[0]))
-                        current_y = None
-                        current_row = []
-                        for b in blocks:
-                            text = b[4].strip()
-                            if not text:
-                                continue
-                            y_pos = round(b[1] / 12) * 12
-                            if current_y is None or abs(y_pos - current_y) <= 12:
-                                current_row.append(text.replace("\n", " "))
-                                current_y = y_pos
-                            else:
-                                if current_row:
-                                    rows.append([f"第{page_num + 1}頁"] + current_row)
-                                current_row = [text.replace("\n", " ")]
-                                current_y = y_pos
-                        if current_row:
-                            rows.append([f"第{page_num + 1}頁"] + current_row)
-
-                if ocr_tables_written > 0:
-                    table_count = f"OCR 還原 {ocr_tables_written} 個表格"
+                        for line in group_ocr_lines(outside_items, y_tol=18):
+                            cols_split = [c.strip() for c in line.split("  ") if c.strip()]
+                            rows.append([f"第{page_num + 1}頁(OCR)"] + cols_split)
                 else:
-                    if rows:
-                        max_cols = max(len(r) for r in rows)
-                        padded_rows = [r + [""] * (max_cols - len(r)) for r in rows]
-                        cols = ["頁碼"] + [f"欄位_{i}" for i in range(1, max_cols)]
-                        df_text = pd.DataFrame(padded_rows, columns=cols)
-                    else:
-                        df_text = pd.DataFrame(["此 PDF 檔案無文字內容"], columns=["狀態說明"])
+                    blocks = sorted(blocks, key=lambda b: (round(b[1] / 12) * 12, b[0]))
+                    current_y = None
+                    current_row = []
+                    for b in blocks:
+                        text = b[4].strip()
+                        if not text:
+                            continue
+                        y_pos = round(b[1] / 12) * 12
+                        if current_y is None or abs(y_pos - current_y) <= 12:
+                            current_row.append(text.replace("\n", " "))
+                            current_y = y_pos
+                        else:
+                            if current_row:
+                                rows.append([f"第{page_num + 1}頁"] + current_row)
+                            current_row = [text.replace("\n", " ")]
+                            current_y = y_pos
+                    if current_row:
+                        rows.append([f"第{page_num + 1}頁"] + current_row)
 
-                    df_text.to_excel(writer, sheet_name="名冊與文字內容", index=False)
-                    table_count = "OCR/文字排版還原"
+            if ocr_tables_written > 0:
+                table_count = f"OCR 還原 {ocr_tables_written} 個表格"
+            else:
+                ws = _add_sheet("名冊與文字內容")
+                if rows:
+                    max_cols = max(len(r) for r in rows)
+                    ws.append(["頁碼"] + [f"欄位_{i}" for i in range(1, max_cols)])
+                    for r in rows:
+                        ws.append(r + [""] * (max_cols - len(r)))
+                else:
+                    ws.append(["狀態說明"])
+                    ws.append(["此 PDF 檔案無文字內容"])
+                table_count = "OCR/文字排版還原"
 
+        wb.save(target)
     except Exception:
         doc.close()
         raise
@@ -640,7 +652,7 @@ def conv_pdf_to_epub(
             else:
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
                 img_name = f"img_{idx:04d}.jpg"
-                zf.writestr(f"OEBPS/{img_name}", pix.tobytes("jpeg"))
+                zf.writestr(f"OEBPS/{img_name}", pix.tobytes("jpeg"), compress_type=zipfile.ZIP_STORED)
                 manifest_items.append(
                     f'<item id="img_{idx:04d}" href="{img_name}" media-type="image/jpeg"/>'
                 )
@@ -759,18 +771,26 @@ def conv_images_to_epub(
             img_filename = f"image_{idx:04d}{'.jpg' if media_type == 'image/jpeg' else '.png'}"
 
             try:
-                im = prepare_img(f)
-                if media_type == "image/jpeg":
-                    im = _ensure_rgb_or_l(im)
+                passthrough = False
+                if img_ext in (".jpg", ".jpeg", ".png"):
+                    with Image.open(f) as probe:
+                        orient = probe.getexif().get(274, 1) if img_ext in (".jpg", ".jpeg") else 1
+                        if orient == 1:
+                            zf.writestr(f"OEBPS/{img_filename}", f.read_bytes(), compress_type=zipfile.ZIP_STORED)
+                            passthrough = True
+                if not passthrough:
+                    im = prepare_img(f)
+                    if media_type == "image/jpeg":
+                        im = _ensure_rgb_or_l(im)
 
-                img_byte_arr = io.BytesIO()
-                im.save(
-                    img_byte_arr,
-                    format="JPEG" if media_type == "image/jpeg" else "PNG",
-                    quality=90,
-                )
-                zf.writestr(f"OEBPS/{img_filename}", img_byte_arr.getvalue())
-                im.close()
+                    img_byte_arr = io.BytesIO()
+                    im.save(
+                        img_byte_arr,
+                        format="JPEG" if media_type == "image/jpeg" else "PNG",
+                        quality=90,
+                    )
+                    zf.writestr(f"OEBPS/{img_filename}", img_byte_arr.getvalue(), compress_type=zipfile.ZIP_STORED)
+                    im.close()
                 added += 1
                 _emit(log_cb, f"[打包漫畫] {f.name}")
             except Exception as e:
@@ -886,6 +906,25 @@ def run_batch_task(
     fn = handlers[task_id]
     ok = 0
     total = len(files)
+    if task_id in (1, 2, 3, 5, 6, 12) and total > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        workers = min(4, total, (os.cpu_count() or 2))
+        done = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(fn, f): f for f in files}
+            for fut in as_completed(futures):
+                f = futures[fut]
+                done += 1
+                try:
+                    res_name = fut.result()
+                    ok += 1
+                    _emit(log_cb, f"[成功] {f.name} -> {res_name}")
+                except Exception as e:
+                    _emit(log_cb, f"[失敗] {f.name}: {e}")
+                _progress(progress_cb, done, total, f.name)
+        return ok, total
+
     for idx, f in enumerate(files, 1):
         try:
             res_name = fn(f)
