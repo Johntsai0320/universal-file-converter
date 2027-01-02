@@ -6,12 +6,20 @@ from typing import Callable, Optional
 import pymupdf
 from PIL import Image
 
-try:
-    from opencc import OpenCC
+_UNSET = object()
+_DEFAULT_CC = _UNSET
 
-    _DEFAULT_CC = OpenCC("s2tw")
-except ImportError:
-    _DEFAULT_CC = None
+
+def _get_default_cc():
+    global _DEFAULT_CC
+    if _DEFAULT_CC is _UNSET:
+        try:
+            from opencc import OpenCC
+
+            _DEFAULT_CC = OpenCC("s2tw")
+        except ImportError:
+            _DEFAULT_CC = None
+    return _DEFAULT_CC
 
 
 LogCallback = Optional[Callable[[str], None]]
@@ -83,9 +91,19 @@ def group_ocr_lines(items, y_tol: float = 14):
 class OcrEngine:
     """Lazy-loading RapidOCR engine with automatic 0/90/180/270 orientation correction."""
 
-    def __init__(self, cc_converter=_DEFAULT_CC):
+    def __init__(self, cc_converter=_UNSET):
         self._ocr_instance = None
-        self.cc = cc_converter
+        self._cc_converter = cc_converter
+
+    @property
+    def cc(self):
+        if self._cc_converter is _UNSET:
+            self._cc_converter = _get_default_cc()
+        return self._cc_converter
+
+    @cc.setter
+    def cc(self, value):
+        self._cc_converter = value
 
     def init_engine(self, log_cb: LogCallback = None):
         if self._ocr_instance is not None:
@@ -115,22 +133,29 @@ class OcrEngine:
             return False
 
     @staticmethod
-    def _call_ocr(ocr, img_bytes: bytes, use_cls: bool = False):
+    def _call_ocr(ocr, img_input, use_cls: bool = False):
         try:
-            return ocr(img_bytes, use_cls=use_cls)
+            return ocr(img_input, use_cls=use_cls)
         except TypeError:
-            return ocr(img_bytes)
+            return ocr(img_input)
 
     def auto_orient_and_ocr(self, page, log_cb: LogCallback = None):
         """Render a PyMuPDF page, detect 0/90/180/270 orientation, and return (pil_img, boxes, txts)."""
+        import numpy as np
+
         ocr = self.init_engine(log_cb=log_cb)
         pix = page.get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
-        img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+        arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        if pix.n == 1:
+            arr = np.repeat(arr, 3, axis=2)
+        elif pix.n > 3:
+            arr = arr[:, :, :3]
+        img = Image.fromarray(arr)
 
         if not ocr:
             return img, [], []
 
-        res0 = self._call_ocr(ocr, pil_to_png_bytes(img), use_cls=False)
+        res0 = self._call_ocr(ocr, arr, use_cls=False)
         boxes0, txts0, scores0 = extract_ocr_items(res0)
 
         vert_cnt, horiz_cnt = 0, 0
@@ -143,33 +168,35 @@ class OcrEngine:
             elif w > h * 1.2:
                 horiz_cnt += 1
 
-        if vert_cnt > horiz_cnt:
-            img_ccw = img.transpose(Image.Transpose.ROTATE_90)
-            res_ccw = self._call_ocr(ocr, pil_to_png_bytes(img_ccw), use_cls=False)
+        avg_s0 = (sum(scores0) / len(scores0)) if scores0 else 0.0
+        if horiz_cnt >= vert_cnt and avg_s0 >= 0.88:
+            best_img, best_boxes, best_txts = img, boxes0, txts0
+        elif vert_cnt > horiz_cnt:
+            arr_ccw = np.ascontiguousarray(np.rot90(arr, 1))
+            res_ccw = self._call_ocr(ocr, arr_ccw, use_cls=False)
             b_ccw, t_ccw, s_ccw = extract_ocr_items(res_ccw)
             q_ccw = calc_orientation_score(t_ccw, s_ccw)
 
-            img_cw = img.transpose(Image.Transpose.ROTATE_270)
-            res_cw = self._call_ocr(ocr, pil_to_png_bytes(img_cw), use_cls=False)
+            arr_cw = np.ascontiguousarray(np.rot90(arr, 3))
+            res_cw = self._call_ocr(ocr, arr_cw, use_cls=False)
             b_cw, t_cw, s_cw = extract_ocr_items(res_cw)
             q_cw = calc_orientation_score(t_cw, s_cw)
 
             if q_ccw >= q_cw:
                 _emit(log_cb, "  -> 偵測到橫印側躺，已自動逆時針旋轉 90° 校正正立")
-                best_img, best_boxes, best_txts = img_ccw, b_ccw, t_ccw
+                best_img, best_boxes, best_txts = Image.fromarray(arr_ccw), b_ccw, t_ccw
             else:
                 _emit(log_cb, "  -> 偵測到橫印側躺，已自動順時針旋轉 90° 校正正立")
-                best_img, best_boxes, best_txts = img_cw, b_cw, t_cw
+                best_img, best_boxes, best_txts = Image.fromarray(arr_cw), b_cw, t_cw
         else:
             best_img, best_boxes, best_txts = img, boxes0, txts0
-            avg_s0 = (sum(scores0) / len(scores0)) if scores0 else 0.0
             if avg_s0 < 0.80:
-                img_180 = img.transpose(Image.Transpose.ROTATE_180)
-                res_180 = self._call_ocr(ocr, pil_to_png_bytes(img_180), use_cls=False)
+                arr_180 = np.ascontiguousarray(np.rot90(arr, 2))
+                res_180 = self._call_ocr(ocr, arr_180, use_cls=False)
                 b_180, t_180, s_180 = extract_ocr_items(res_180)
                 if calc_orientation_score(t_180, s_180) > calc_orientation_score(txts0, scores0) * 1.15:
                     _emit(log_cb, "  -> 偵測到頁面上下顛倒，已自動旋轉 180° 校正")
-                    best_img, best_boxes, best_txts = img_180, b_180, t_180
+                    best_img, best_boxes, best_txts = Image.fromarray(arr_180), b_180, t_180
 
         if self.cc and best_txts:
             best_txts = [self.cc.convert(t) for t in best_txts]

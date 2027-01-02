@@ -1,5 +1,6 @@
 """Environment configuration and optional auto-install guard."""
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -20,31 +21,33 @@ def ensure_runtime_packages() -> None:
     if os.environ.get("UNIVERSAL_CONVERTER_NO_AUTOINSTALL") == "1":
         return
 
+    required_modules = (
+        "PIL",
+        "pillow_heif",
+        "pymupdf",
+        "docx",
+        "openpyxl",
+        "cv2",
+        "numpy",
+        "opencc",
+    )
+    if all(importlib.util.find_spec(mod) is not None for mod in required_modules):
+        return
+
     required_packages = [
         "Pillow",
         "pillow-heif",
         "pymupdf",
         "pdf2docx",
-        "pandas",
         "openpyxl",
         "python-docx",
         "rapidocr",
         "onnxruntime",
         "opencc-python-reimplemented",
+        "opencv-python-headless",
         "numpy",
     ]
     if sys.platform == "win32":
-        required_packages.extend(["pywin32", "opencv-python"])
-    else:
-        required_packages.append("opencv-python-headless")
+        required_packages.append("pywin32")
 
-    try:
-        from PIL import Image, ImageOps  # noqa: F401
-        from pillow_heif import register_heif_opener  # noqa: F401
-        import pymupdf  # noqa: F401
-        import docx  # noqa: F401
-        import cv2  # noqa: F401
-        import numpy  # noqa: F401
-        from opencc import OpenCC  # noqa: F401
-    except ImportError:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade"] + required_packages)
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade"] + required_packages)

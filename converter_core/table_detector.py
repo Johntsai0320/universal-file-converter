@@ -1,5 +1,7 @@
 """OpenCV-based table grid and merged-cell detection for scanned documents."""
 
+import bisect
+
 import numpy as np
 
 from .ocr_engine import LogCallback, OcrEngine
@@ -28,9 +30,13 @@ def detect_tables_in_image(pil_img):
     if cv2 is None:
         return []
 
-    gray = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    gray = np.asarray(pil_img.convert("L"))
+    scale = 1.0
+    if max(gray.shape[:2]) > 1600:
+        scale = 0.5
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     binary = cv2.adaptiveThreshold(
-        ~gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -5
+        cv2.bitwise_not(gray), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -5
     )
     img_h, img_w = binary.shape
     h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(35, img_w // 30), 1))
@@ -57,8 +63,8 @@ def detect_tables_in_image(pil_img):
         h_roi = horiz_mask[ty : ty + th, tx : tx + tw]
         v_roi = vert_mask[ty : ty + th, tx : tx + tw]
 
-        y_lines = cluster_positions(np.where(np.sum(h_roi > 0, axis=1) > max(35, tw * 0.08))[0])
-        x_lines = cluster_positions(np.where(np.sum(v_roi > 0, axis=0) > max(35, th * 0.08))[0])
+        y_lines = cluster_positions(np.flatnonzero(np.count_nonzero(h_roi, axis=1) > max(35, tw * 0.08)))
+        x_lines = cluster_positions(np.flatnonzero(np.count_nonzero(v_roi, axis=0) > max(35, th * 0.08)))
 
         if y_lines and y_lines[0] > 15:
             y_lines.insert(0, 0)
@@ -157,11 +163,12 @@ def detect_tables_in_image(pil_img):
                 for cell in cells:
                     cell_to_canon[cell] = cell
 
+        inv = 1.0 / scale
         tables.append(
             {
-                "bbox": (tx, ty, tx + tw, ty + th),
-                "abs_x": [tx + x for x in x_lines],
-                "abs_y": [ty + y for y in y_lines],
+                "bbox": (int(round(tx * inv)), int(round(ty * inv)), int(round((tx + tw) * inv)), int(round((ty + th) * inv))),
+                "abs_x": [int(round((tx + x) * inv)) for x in x_lines],
+                "abs_y": [int(round((ty + y) * inv)) for y in y_lines],
                 "n_rows": n_rows,
                 "n_cols": n_cols,
                 "cell_to_canon": cell_to_canon,
@@ -196,21 +203,8 @@ def analyze_page_with_ocr(page, ocr_engine: OcrEngine, log_cb: LogCallback = Non
             tx0, ty0, tx1, ty1 = tbl["bbox"]
             if (tx0 - 4) <= cx <= (tx1 + 4) and (ty0 - 4) <= cy <= (ty1 + 4):
                 abs_x, abs_y = tbl["abs_x"], tbl["abs_y"]
-                r_idx = tbl["n_rows"] - 1
-                for r in range(tbl["n_rows"]):
-                    if abs_y[r] <= cy <= abs_y[r + 1]:
-                        r_idx = r
-                        break
-                if cy < abs_y[0]:
-                    r_idx = 0
-
-                c_idx = tbl["n_cols"] - 1
-                for c in range(tbl["n_cols"]):
-                    if abs_x[c] <= cx <= abs_x[c + 1]:
-                        c_idx = c
-                        break
-                if cx < abs_x[0]:
-                    c_idx = 0
+                r_idx = max(0, min(tbl["n_rows"] - 1, bisect.bisect_left(abs_y, cy) - 1))
+                c_idx = max(0, min(tbl["n_cols"] - 1, bisect.bisect_left(abs_x, cx) - 1))
 
                 canon = tbl["cell_to_canon"].get((r_idx, c_idx), (r_idx, c_idx))
                 tbl["cell_items"].setdefault(canon, []).append((cy, x_left, clean_t))
